@@ -4,7 +4,7 @@
 #
 # .DESCRIPTION
 #     This script collects diagnostics including Outlook client versions, signature agent installations, WebView2 runtime presence, endpoint connectivity, local signatures, and cloud geolocation.
-#     It prompts for a user's email to determine their domain, fetches relevant endpoints, tests connectivity, inspects Outlook installations, and produces an HTML report "AddInChecks.html" in the user’s Downloads folder.
+#     It prompts for a user's email to determine their domain, fetches relevant endpoints, tests connectivity, inspects Outlook installations, and produces an HTML report "AddInChecks_<HHmmss>.html" (plus any collected logs) in an "Exclaimer-ddMMyyyy-HHmmss" folder under the user’s Downloads folder (falls back to C:\Temp).
 #
 # .NOTES
 #     Date: 20th November 2026
@@ -54,13 +54,32 @@ function CheckPowerShellVersion {
 # Output Setup
 # ------------------------------
 
-# Default path: Downloads folder
-$Global:FilePath = [System.IO.Path]::Combine([Environment]::GetFolderPath('UserProfile'), 'Downloads')
+# Default path: <user profile>\Downloads\Exclaimer-ddMMyyyy-HHmmss
+# If Downloads doesn't exist or isn't writable, fall back to C:\Temp\Exclaimer-ddMMyyyy-HHmmss.
+# The HTML report, firewall log and any other collected logs are all written here.
 $LogFile = "AddInChecks_$(Get-Date -Format 'HHmmss').html"
+$downloadsPath = [System.IO.Path]::Combine([Environment]::GetFolderPath('UserProfile'), 'Downloads')
+$outputFolderName = "Exclaimer-$(Get-Date -Format 'ddMMyyyy-HHmmss')"
+$Global:FilePath = Join-Path $downloadsPath $outputFolderName
 
-# Check if the path exists, if not, use C:\Temp
-if (-not (Test-Path -Path $Global:FilePath)) {
-    $Global:FilePath = "C:\Temp"
+$outputReady = $false
+if (Test-Path -Path $downloadsPath) {
+    try {
+        if (-not (Test-Path -Path $Global:FilePath)) {
+            New-Item -Path $Global:FilePath -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        }
+        $writeTest = Join-Path $Global:FilePath ".write_test_$([guid]::NewGuid().ToString('N'))"
+        New-Item -Path $writeTest -ItemType File -Force -ErrorAction Stop | Out-Null
+        Remove-Item -Path $writeTest -Force -ErrorAction SilentlyContinue
+        $outputReady = $true
+    }
+    catch {
+        Write-Host "Unable to write to '$Global:FilePath'. Falling back to C:\Temp\$outputFolderName." -ForegroundColor Yellow
+    }
+}
+
+if (-not $outputReady) {
+    $Global:FilePath = Join-Path 'C:\Temp' $outputFolderName
     if (-not (Test-Path -Path $Global:FilePath)) {
         New-Item -Path $Global:FilePath -ItemType Directory -Force | Out-Null
     }
@@ -2622,14 +2641,7 @@ function GetFirewallLogs {
         Write-Host "Administrator privileges are required to collect firewall logs." -ForegroundColor Red
         Write-Host "Please re-run PowerShell using 'Run as administrator'." -ForegroundColor Yellow
 
-        Add-Content $FullLogFilePath '<div class="section">'
-        Add-Content $FullLogFilePath '<h2>🔥 Windows Firewall Log Capture</h2>'
-        Add-Content $FullLogFilePath '<table>'
-        Add-Content $FullLogFilePath '<tr><th>Property</th><th>Value</th></tr>'
-        Add-Content $FullLogFilePath '<tr><td><strong>Log capture performed</strong></td><td style="color:#F5A627;font-weight:bold;">No</td></tr>'
-        Add-Content $FullLogFilePath '<tr><td><strong>Reason</strong></td><td>PowerShell was not run as Administrator.</td></tr>'
-        Add-Content $FullLogFilePath '</table>'
-        Add-Content $FullLogFilePath '</div>'
+        $Global:FirewallSummary = @{ Performed = $false; Reason = 'PowerShell was not run as Administrator.' }
 
         return
     }
@@ -2645,14 +2657,7 @@ function GetFirewallLogs {
 
         Write-Host "Firewall logging step skipped by user." -ForegroundColor Yellow
 
-        Add-Content $FullLogFilePath '<div class="section">'
-        Add-Content $FullLogFilePath '<h2>🔥 Windows Firewall Log Capture</h2>'
-        Add-Content $FullLogFilePath '<table>'
-        Add-Content $FullLogFilePath '<tr><th>Property</th><th>Value</th></tr>'
-        Add-Content $FullLogFilePath '<tr><td><strong>Log capture performed</strong></td><td style="color:#F5A627;font-weight:bold;">No</td></tr>'
-        Add-Content $FullLogFilePath '<tr><td><strong>Reason</strong></td><td>User declined to enable firewall logging.</td></tr>'
-        Add-Content $FullLogFilePath '</table>'
-        Add-Content $FullLogFilePath '</div>'
+        $Global:FirewallSummary = @{ Performed = $false; Reason = 'User declined to enable firewall logging.' }
 
         return
     }
@@ -2699,24 +2704,12 @@ function GetFirewallLogs {
             -LogAllowed False `
             -LogBlocked False
 
-        Add-Content $FullLogFilePath '<div class="section">'
-        Add-Content $FullLogFilePath '<h2>🔥 Windows Firewall Log Capture</h2>'
-        Add-Content $FullLogFilePath '<table>'
-        Add-Content $FullLogFilePath '<tr><th>Property</th><th>Value</th></tr>'
-        Add-Content $FullLogFilePath "<tr><td><strong>Issue reproduced</strong></td><td>$issueReproduced</td></tr>"
-
-        if ($destination) {
-            Add-Content $FullLogFilePath "<tr><td><strong>Log capture performed</strong></td><td>Yes</td></tr>"
-            Add-Content $FullLogFilePath ("<tr><td><strong>Log file name</strong></td><td>{0}</td></tr>" -f (Split-Path $destination -Leaf))
-            Add-Content $FullLogFilePath ("<tr><td><strong>Log file location</strong></td><td>{0}</td></tr>" -f (Split-Path $destination -Parent))
+        $Global:FirewallSummary = @{
+            Performed       = [bool]$destination
+            IssueReproduced = $issueReproduced
+            FileName        = if ($destination) { Split-Path $destination -Leaf } else { $null }
+            Reason          = if ($destination) { $null } else { 'Issue was not reproduced during the capture window.' }
         }
-        else {
-            Add-Content $FullLogFilePath '<tr><td><strong>Log capture performed</strong></td><td style="color:#F5A627;font-weight:bold;">No</td></tr>'
-            Add-Content $FullLogFilePath '<tr><td><strong>Notes</strong></td><td>Issue was not reproduced during the capture window.</td></tr>'
-        }
-
-        Add-Content $FullLogFilePath '</table>'
-        Add-Content $FullLogFilePath '</div>'
 
         Write-Host "Firewall logging has been disabled." -ForegroundColor Green
         Write-Host "Firewall log collection complete." -ForegroundColor Cyan
@@ -2725,6 +2718,220 @@ function GetFirewallLogs {
 }
 if ($Global:userInput.OutlookAffected -in @('Classic Outlook (Windows)', 'New Outlook (Windows)','Outlook Web (Windows)','Multiple / All')) {
     GetFirewallLogs
+}
+
+
+function GetOutlookLogs {
+    Write-Host "`n========== Outlook Log Collection ==========" -ForegroundColor Cyan
+
+    $stamp    = Get-Date -Format 'ddMMyyyy-HHmmss'
+    $baseName = "OutlookLogs-$stamp"
+    $zipPath  = Join-Path $Global:FilePath "$baseName.zip"
+    $staging  = Join-Path ([System.IO.Path]::GetTempPath()) $baseName
+
+    # Edit this list to add or remove log folders. No admin rights are needed for any of these.
+    # Filter = file name filter; Since = only files modified after this date/time (omit for all files).
+    $sources = @(
+        @{ Name = 'Classic Outlook - Office diagnostics logs (modified today)'
+           Folder = 'ClassicOutlook_DiagnosticsLogs'
+           Path = (Join-Path $env:LOCALAPPDATA 'Temp\Diagnostics\OUTLOOK')
+           Filter = '*.log'
+           Since = (Get-Date).Date },
+        @{ Name = 'New Outlook - Olk logs (modified today)'
+           Folder = 'NewOutlook_Logs'
+           Path = (Join-Path $env:LOCALAPPDATA 'Microsoft\Olk\logs')
+           Filter = '*'
+           Since = (Get-Date).Date }
+    )
+
+    function Get-ShortPath {
+        param([string]$Path)
+        # Show env-var style paths instead of full user profile paths
+        foreach ($map in @(@($env:LOCALAPPDATA, '%LOCALAPPDATA%'), @($env:TEMP, '%TEMP%'), @($env:USERPROFILE, '%USERPROFILE%'))) {
+            if ($map[0]) { $Path = $Path -replace [regex]::Escape($map[0]), $map[1] }
+        }
+        return $Path
+    }
+
+    function Copy-SharedFile {
+        param([string]$Source, [string]$Destination)
+        try {
+            Copy-Item -LiteralPath $Source -Destination $Destination -Force -ErrorAction Stop
+        }
+        catch {
+            # Fall back to a shared-read stream for files Outlook still has open
+            $in = $null; $out = $null
+            try {
+                $in  = [System.IO.File]::Open($Source, 'Open', 'Read', 'ReadWrite,Delete')
+                $out = [System.IO.File]::Create($Destination)
+                $in.CopyTo($out)
+            }
+            finally {
+                if ($out) { $out.Dispose() }
+                if ($in)  { $in.Dispose() }
+            }
+        }
+    }
+
+    $results  = @()
+    $wefFiles = @()
+
+    try {
+        New-Item -Path $staging -ItemType Directory -Force | Out-Null
+
+        foreach ($src in $sources) {
+            $count = 0; $bytes = 0; $status = 'Not found'
+            if (Test-Path -LiteralPath $src.Path) {
+                $dest = Join-Path $staging $src.Folder
+                New-Item -Path $dest -ItemType Directory -Force | Out-Null
+                $root = (Get-Item -LiteralPath $src.Path).FullName.TrimEnd('\')
+                $matched = @(Get-ChildItem -LiteralPath $src.Path -Recurse -File -Filter $src.Filter -ErrorAction SilentlyContinue)
+                if ($src.Since) { $matched = @($matched | Where-Object { $_.LastWriteTime -gt $src.Since }) }
+                foreach ($f in $matched) {
+                    try {
+                        $rel    = $f.FullName.Substring($root.Length).TrimStart('\')
+                        $target = Join-Path $dest $rel
+                        New-Item -Path (Split-Path $target -Parent) -ItemType Directory -Force | Out-Null
+                        Copy-SharedFile -Source $f.FullName -Destination $target
+                        $count++; $bytes += $f.Length
+                    }
+                    catch { }
+                }
+                $status = if ($count -gt 0) { 'Collected' } else { 'Folder found, no files copied' }
+            }
+            Write-Host ("  {0}: {1} ({2} file(s))" -f $src.Name, $status, $count) -ForegroundColor White
+            $results += [pscustomobject]@{ Source = $src.Name; Location = $src.Path; Files = $count; SizeKB = [math]::Round($bytes / 1KB, 1); Status = $status }
+        }
+
+        # Outlook-related Application event log entries from the last day
+        $count = 0; $status = 'No matching events'; $eventSizeKB = 0
+        try {
+            $events = @(Get-WinEvent -FilterHashtable @{
+                LogName   = 'Application'
+                StartTime = (Get-Date).AddDays(-1)
+            } -ErrorAction SilentlyContinue | Where-Object {
+                $_.ProviderName -in @('Outlook', 'Microsoft Office 16 Alerts') -or
+                ($_.ProviderName -in @('Application Error', 'Application Hang') -and $_.Message -match 'outlook\.exe|olk\.exe')
+            })
+            if ($events.Count -gt 0) {
+                $events | Select-Object TimeCreated, ProviderName, Id, LevelDisplayName, Message |
+                    Format-List | Out-String -Width 300 |
+                    Set-Content -Path (Join-Path $staging 'Outlook_ApplicationEvents.txt') -Encoding UTF8
+                $count = $events.Count; $status = 'Collected'
+                $eventSizeKB = [math]::Round((Get-Item -LiteralPath (Join-Path $staging 'Outlook_ApplicationEvents.txt')).Length / 1KB, 1)
+            }
+        }
+        catch { $status = "Could not read event log" }
+        Write-Host ("  Application event log (last day): {0} ({1} event(s))" -f $status, $count) -ForegroundColor White
+        $results += [pscustomobject]@{ Source = 'Application event log (Outlook / Office, last day)'; Location = 'Event Viewer > Windows Logs > Application'; Files = "$count event(s)"; SizeKB = $eventSizeKB; Status = $status }
+
+        # Office Wef add-in allow-list cache: details and content of each file go into one txt file in the zip
+        $wefPath  = Join-Path $env:LOCALAPPDATA 'Microsoft\Office\16.0\Wef'
+        $wefFiles = @()
+        if (Test-Path -LiteralPath $wefPath) {
+            $wefFiles = @(Get-ChildItem -LiteralPath $wefPath -Recurse -Filter 'https___outlookclient*' -ErrorAction SilentlyContinue)
+        }
+        $wefStatus = 'Not found'; $wefSizeKB = 0
+        if ($wefFiles.Count -gt 0) {
+            $wefRoot = (Get-Item -LiteralPath $wefPath).FullName.TrimEnd('\')
+            $wefOut  = New-Object System.Text.StringBuilder
+            [void]$wefOut.AppendLine("Office Wef allow-list cache (https___outlookclient*)")
+            [void]$wefOut.AppendLine("Collected: $(Get-Date -Format 'dd/MM/yyyy HH:mm:ss')")
+            [void]$wefOut.AppendLine("Files found: $($wefFiles.Count)")
+            [void]$wefOut.AppendLine("")
+            foreach ($w in ($wefFiles | Sort-Object LastWriteTime -Descending)) {
+                try { $wefContent = Get-Content -LiteralPath $w.FullName -Raw -ErrorAction Stop }
+                catch { $wefContent = "(could not read file: $($_.Exception.Message))" }
+                [void]$wefOut.AppendLine(("=" * 80))
+                [void]$wefOut.AppendLine("File:        $($w.Name)")
+                [void]$wefOut.AppendLine("Folder:      $($w.DirectoryName.Substring($wefRoot.Length).TrimStart('\'))")
+                [void]$wefOut.AppendLine("Size:        $($w.Length) bytes")
+                [void]$wefOut.AppendLine("Last write:  $($w.LastWriteTime.ToString('dd/MM/yyyy HH:mm:ss'))")
+                [void]$wefOut.AppendLine("Content:")
+                [void]$wefOut.AppendLine($wefContent)
+                [void]$wefOut.AppendLine("")
+            }
+            $wefOut.ToString() | Set-Content -Path (Join-Path $staging 'Wef_AllowListCache.txt') -Encoding UTF8
+            $wefSizeKB = [math]::Round((Get-Item -LiteralPath (Join-Path $staging 'Wef_AllowListCache.txt')).Length / 1KB, 1)
+            $wefStatus = 'Collected'
+        }
+        Write-Host ("  Wef allow-list cache: {0} ({1} file(s))" -f $wefStatus, $wefFiles.Count) -ForegroundColor White
+        $results += [pscustomobject]@{ Source = 'Office Wef allow-list cache (https___outlookclient*), saved as Wef_AllowListCache.txt'; Location = '%LOCALAPPDATA%\Microsoft\Office\16.0\Wef'; Files = "$($wefFiles.Count) file(s) listed"; SizeKB = $wefSizeKB; Status = $wefStatus }
+
+        # Sources checked: saved as a txt file in the zip (not shown in the HTML report)
+        $sourcesTxt = Join-Path $staging 'Sources_Checked.txt'
+        @(
+            "Outlook log collection - sources checked"
+            "Collected: $(Get-Date -Format 'dd/MM/yyyy HH:mm:ss')"
+            ""
+        ) | Set-Content -Path $sourcesTxt -Encoding UTF8
+        $results | ForEach-Object {
+            [pscustomobject]@{ Source = $_.Source; Location = (Get-ShortPath $_.Location); Files = $_.Files; 'Size (KB)' = $_.SizeKB; Status = $_.Status }
+        } | Format-List | Out-String -Width 300 | Add-Content -Path $sourcesTxt -Encoding UTF8
+
+        $collectedAny = @($results | Where-Object { $_.Status -eq 'Collected' }).Count -gt 0
+        if ($collectedAny) {
+            Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zipPath -Force
+            $Global:OutlookLogsZip = $zipPath
+            Write-Host "  Outlook logs saved to: $zipPath" -ForegroundColor Green
+        }
+        else {
+            $Global:OutlookLogsZip = $null
+            Write-Host "  No Outlook logs were found to collect." -ForegroundColor Yellow
+        }
+    }
+    catch {
+        $Global:OutlookLogsZip = $null
+        Write-Host "  Outlook log collection failed: $($_.Exception.Message)" -ForegroundColor Red
+    }
+    finally {
+        if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # --- HTML Logging (Windows Firewall log and Outlook logs in one section) ---
+    $no = '<span style="color:#F5A627;font-weight:bold;">No</span>'
+    Add-Content $FullLogFilePath '<div class="section">'
+    Add-Content $FullLogFilePath '<h2>📦 Log Collection</h2>'
+    Add-Content $FullLogFilePath '<table>'
+    Add-Content $FullLogFilePath '<tr><th>Property</th><th>Value</th></tr>'
+
+    $fw = $Global:FirewallSummary
+    if ($fw) {
+        Add-Content $FullLogFilePath ("<tr><td><strong>Windows Firewall log captured</strong></td><td>{0}</td></tr>" -f $(if ($fw.Performed) { 'Yes' } else { $no }))
+        if ($null -ne $fw.IssueReproduced) {
+            Add-Content $FullLogFilePath ("<tr><td><strong>Issue reproduced</strong></td><td>{0}</td></tr>" -f $fw.IssueReproduced)
+        }
+        if ($fw.FileName) {
+            Add-Content $FullLogFilePath ("<tr><td><strong>Windows Firewall log file</strong></td><td>{0}</td></tr>" -f $fw.FileName)
+        }
+        if ($fw.Reason) {
+            Add-Content $FullLogFilePath ("<tr><td><strong>Windows Firewall log notes</strong></td><td>{0}</td></tr>" -f $fw.Reason)
+        }
+    }
+
+    if ($Global:OutlookLogsZip) {
+        Add-Content $FullLogFilePath "<tr><td><strong>Outlook logs captured</strong></td><td>Yes</td></tr>"
+        Add-Content $FullLogFilePath ("<tr><td><strong>Outlook logs archive</strong></td><td>{0}</td></tr>" -f (Split-Path $Global:OutlookLogsZip -Leaf))
+    }
+    else {
+        Add-Content $FullLogFilePath ("<tr><td><strong>Outlook logs captured</strong></td><td>{0}</td></tr>" -f $no)
+        Add-Content $FullLogFilePath '<tr><td><strong>Outlook logs notes</strong></td><td>No Outlook logs were found or collection failed.</td></tr>'
+    }
+    Add-Content $FullLogFilePath ("<tr><td><strong>Output location</strong></td><td>{0}</td></tr>" -f $Global:FilePath)
+    Add-Content $FullLogFilePath '</table>'
+
+    if (-not $Global:OutlookLogsZip) {
+        # No archive was created, so there is no Sources_Checked.txt: show a brief summary here instead
+        Add-Content $FullLogFilePath '<table><tr><th>Outlook log source</th><th>Status</th></tr>'
+        foreach ($r in $results) {
+            Add-Content $FullLogFilePath ("<tr><td>{0}</td><td>{1}</td></tr>" -f $r.Source, $r.Status)
+        }
+        Add-Content $FullLogFilePath '</table>'
+    }
+    Add-Content $FullLogFilePath '</div>'
+}
+if ($Global:userInput.OutlookAffected -in @('Classic Outlook (Windows)', 'New Outlook (Windows)','Outlook Web (Windows)','Multiple / All')) {
+    GetOutlookLogs
 }
 
 
@@ -2740,6 +2947,14 @@ function GetSupportSubmissionInstructions {
         Write-Host "2. Windows Firewall log file:" -ForegroundColor Yellow
         if ($Global:destination) {
             Write-Host "   $Global:destination" -ForegroundColor White
+        } else {
+            Write-Host "   Not collected." -ForegroundColor Yellow
+        }
+        Write-Host ""
+
+        Write-Host "3. Outlook logs archive:" -ForegroundColor Yellow
+        if ($Global:OutlookLogsZip) {
+            Write-Host "   $Global:OutlookLogsZip" -ForegroundColor White
         } else {
             Write-Host "   Not collected." -ForegroundColor Yellow
         }
@@ -2762,6 +2977,10 @@ function GetSupportSubmissionInstructions {
         $firewallLogValue = if ($Global:destination) { $Global:destination } else { 'Not collected' }
         Add-Content $FullLogFilePath (
             "<tr><td><strong>Windows Firewall log</strong></td><td>{0}</td></tr>" -f $firewallLogValue
+        )
+        $outlookLogsValue = if ($Global:OutlookLogsZip) { $Global:OutlookLogsZip } else { 'Not collected' }
+        Add-Content $FullLogFilePath (
+            "<tr><td><strong>Outlook logs archive</strong></td><td>{0}</td></tr>" -f $outlookLogsValue
         )
     }
 
@@ -2844,3 +3063,20 @@ initScrollButton('scrollToError', '.info-after-error');
 
 # Open the file for user to view immediately (optional)
 Start-Process $FullLogFilePath
+
+# Offer to open the logs folder
+Write-Host ""
+Write-Host "Press any key to open the logs folder, or 'N' to close." -ForegroundColor Yellow
+try {
+    $key = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
+    $openFolder = ($key.Character -notmatch '^[Nn]$')
+}
+catch {
+    # Host without raw key support (e.g. PowerShell ISE): fall back to Enter-based input
+    $answer = Read-Host "Open the logs folder? (Enter = yes, N = no)"
+    $openFolder = ($answer -notmatch '^[Nn]$')
+}
+if ($openFolder) {
+    Start-Process explorer.exe -ArgumentList "`"$Global:FilePath`""
+}
+
