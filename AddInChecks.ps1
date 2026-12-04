@@ -255,6 +255,7 @@ function Get-ExclaimerUserInput {
             Email           = $null
             UsersAffected   = $null
             OutlookAffected = $null
+            OnAffectedMachine = $null
             OSVersion       = $null
             OutlookVersion  = $null
             Network         = $null
@@ -335,6 +336,19 @@ function Get-ExclaimerUserInput {
                 8 { $Global:userInput.OutlookAffected = 'Multiple / All' }
             }
 
+            # Is the script running on the affected machine? (decides whether local logs are collected)
+            if ($oChoice -in @('1','2','3','8')) {
+                Clear-Host
+                Write-Host "`nIs this script running on the affected machine?" -ForegroundColor Cyan
+                Write-Host "  The Windows Firewall log and Outlook logs are only collected from the machine running the script," -ForegroundColor DarkGray
+                Write-Host "  so they are only useful if this is the machine where the issue occurs." -ForegroundColor DarkGray
+                do {
+                    $machineAnswer = Read-Host "`nRunning on the affected machine? (Y/N)"
+                    if ($machineAnswer) { $machineAnswer = $machineAnswer.Trim().Substring(0,1).ToUpper() }
+                } while ($machineAnswer -notin @('Y','N'))
+                $Global:userInput.OnAffectedMachine = ($machineAnswer -eq 'Y')
+            }
+
             # --- Version capture for non-Windows platforms ---
             Clear-Host
             switch ($oChoice) {
@@ -407,6 +421,9 @@ function Get-ExclaimerUserInput {
         if ($Global:userInput.Purpose -eq 'Troubleshooting') {
             Write-Host ("Users Affected:   {0}" -f $Global:userInput.UsersAffected) -ForegroundColor White
             Write-Host ("Outlook Affected: {0}" -f $Global:userInput.OutlookAffected) -ForegroundColor White
+            if ($null -ne $Global:userInput.OnAffectedMachine) {
+                Write-Host ("Affected machine: {0}" -f $(if ($Global:userInput.OnAffectedMachine) { 'Yes (this machine)' } else { 'No (logs will not be collected)' })) -ForegroundColor White
+            }
             if ($oChoice -in @('3','4','5','6','7','8')) {
                 Write-Host ("OS / Browser:     {0}" -f $Global:userInput.OSVersion) -ForegroundColor White
                 Write-Host ("Outlook Version:  {0}" -f $Global:userInput.OutlookVersion) -ForegroundColor White
@@ -432,6 +449,9 @@ function Get-ExclaimerUserInput {
             if ($Global:userInput.Purpose -eq 'Troubleshooting') {
                 Add-Content $FullLogFilePath "<tr><td><strong>Users Affected:</strong></td><td>$($Global:userInput.UsersAffected)</td></tr>"
                 Add-Content $FullLogFilePath "<tr><td><strong>Outlook Affected:</strong></td><td>$($Global:userInput.OutlookAffected)</td></tr>"
+                if ($null -ne $Global:userInput.OnAffectedMachine) {
+                    Add-Content $FullLogFilePath ("<tr><td><strong>Script run on affected machine:</strong></td><td>{0}</td></tr>" -f $(if ($Global:userInput.OnAffectedMachine) { 'Yes' } else { 'No' }))
+                }
                 if ($oChoice -in @('3','4','5','6','7','8')) {
                     Add-Content $FullLogFilePath "<tr><td><strong>OS / Browser Version:</strong></td><td>$($Global:userInput.OSVersion)</td></tr>"
                     Add-Content $FullLogFilePath "<tr><td><strong>Outlook Version:</strong></td><td>$($Global:userInput.OutlookVersion)</td></tr>"
@@ -2005,7 +2025,6 @@ function InspectTamperDetectionAddIn {
         Write-Host "`n⚠️ Signature Tamper Detection add-in not found for this user." -ForegroundColor Yellow
         if ($TamperError) { Write-Host "   Error: $TamperError" -ForegroundColor DarkGray }
 
-        $detail = if ($TamperError) { [System.Web.HttpUtility]::HtmlEncode($TamperError) } else { 'No result returned.' }
         Add-Content $FullLogFilePath '<table><tr><th>Status</th><th>Details</th></tr>'
         Add-Content $FullLogFilePath ('<tr><td class="warning">Not found</td><td>The Signature Tamper Detection add-in was not found for {0}. This is expected for Shared Mailboxes and for tenants not using Tamper Detection, but not for User Mailboxes where it should be deployed.</td></tr>' -f ` [System.Web.HttpUtility]::HtmlEncode($user))
         Add-Content $FullLogFilePath '</table>'
@@ -2629,6 +2648,13 @@ else {
 Write-Host "`n✅ Exclaimer Add-in details collection completed." -ForegroundColor Green
 }
 InpectEXOconfiguration
+function Test-CollectMachineLogs {
+    # Firewall and Outlook logs are only collected for Windows Outlook clients, and only when the
+    # script is running on the affected machine.
+    return (($Global:userInput.OutlookAffected -in @('Classic Outlook (Windows)', 'New Outlook (Windows)', 'Outlook Web (Windows)', 'Multiple / All')) -and
+            ($Global:userInput.OnAffectedMachine -eq $true))
+}
+
 function GetFirewallLogs {
     Write-Host "`n========== Windows Firewall Logging ==========" -ForegroundColor Cyan
 
@@ -2717,7 +2743,7 @@ function GetFirewallLogs {
         $Global:destination = $destination
     }
 }
-if ($Global:userInput.OutlookAffected -in @('Classic Outlook (Windows)', 'New Outlook (Windows)','Outlook Web (Windows)','Multiple / All')) {
+if (Test-CollectMachineLogs) {
     GetFirewallLogs
 }
 
@@ -2931,8 +2957,19 @@ function GetOutlookLogs {
     }
     Add-Content $FullLogFilePath '</div>'
 }
-if ($Global:userInput.OutlookAffected -in @('Classic Outlook (Windows)', 'New Outlook (Windows)','Outlook Web (Windows)','Multiple / All')) {
+if (Test-CollectMachineLogs) {
     GetOutlookLogs
+}
+elseif ($Global:userInput.OutlookAffected -in @('Classic Outlook (Windows)', 'New Outlook (Windows)', 'Outlook Web (Windows)', 'Multiple / All')) {
+    Write-Host "`nFirewall and Outlook log collection skipped: the script is not running on the affected machine." -ForegroundColor Yellow
+    Add-Content $FullLogFilePath '<div class="section">'
+    Add-Content $FullLogFilePath '<h2>📦 Log Collection</h2>'
+    Add-Content $FullLogFilePath '<table>'
+    Add-Content $FullLogFilePath '<tr><th>Property</th><th>Value</th></tr>'
+    Add-Content $FullLogFilePath '<tr><td><strong>Windows Firewall and Outlook logs captured</strong></td><td><span style="color:#F5A627;font-weight:bold;">No</span></td></tr>'
+    Add-Content $FullLogFilePath '<tr><td><strong>Notes</strong></td><td>The script was not run on the affected machine, so local logs were not collected.</td></tr>'
+    Add-Content $FullLogFilePath '</table>'
+    Add-Content $FullLogFilePath '</div>'
 }
 
 
@@ -2944,7 +2981,7 @@ function GetSupportSubmissionInstructions {
     Write-Host "   $FullLogFilePath" -ForegroundColor White
     Write-Host ""
 
-    if ($Global:userInput.OutlookAffected -in @('Classic Outlook (Windows)', 'New Outlook (Windows)', 'Outlook Web (Windows)', 'Multiple / All')) {
+    if (Test-CollectMachineLogs) {
         Write-Host "2. Windows Firewall log file:" -ForegroundColor Yellow
         if ($Global:destination) {
             Write-Host "   $Global:destination" -ForegroundColor White
@@ -2974,7 +3011,7 @@ function GetSupportSubmissionInstructions {
         "<tr><td><strong>Diagnostic report</strong></td><td>{0}</td></tr>" -f $FullLogFilePath
     )
 
-    if ($Global:userInput.OutlookAffected -in @('Classic Outlook (Windows)', 'New Outlook (Windows)', 'Outlook Web (Windows)', 'Multiple / All')) {
+    if (Test-CollectMachineLogs) {
         $firewallLogValue = if ($Global:destination) { $Global:destination } else { 'Not collected' }
         Add-Content $FullLogFilePath (
             "<tr><td><strong>Windows Firewall log</strong></td><td>{0}</td></tr>" -f $firewallLogValue
