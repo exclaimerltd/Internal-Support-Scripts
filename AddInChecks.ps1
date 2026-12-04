@@ -1455,6 +1455,10 @@ function InspectClassicOutlookConfiguration {
         }
     }
     
+    # Share the affected user's hive so other steps (e.g. Outlook log collection) use the same user profile
+    $Global:AffectedUserHive = $matchedHive
+    $Global:AffectedUserName = if ($matchedHive) { ($userHives | Where-Object { $_.Hive -eq $matchedHive } | Select-Object -First 1).Username } else { $null }
+
     # Inspect Classic Outlook configuration if hive was identified
     if ($matchedHive) {
         $hiveRoot = "Registry::HKEY_USERS\$matchedHive\SOFTWARE\Microsoft\Office\16.0"
@@ -2762,6 +2766,49 @@ if (Test-CollectMachineLogs) {
 }
 
 
+function Get-AffectedUserPaths {
+    # Resolves the profile paths of the affected user (the hive chosen in InspectClassicOutlookConfiguration).
+    # If the script runs as the affected user (including elevated with the same account), the session's own
+    # variables are correct. If it runs as a different admin account or as SYSTEM, $env:LOCALAPPDATA points to
+    # the wrong profile, so the paths are read from the affected user's loaded hive instead.
+    $current = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $result = [pscustomobject]@{
+        UserName      = $current.Name
+        LocalAppData  = $env:LOCALAPPDATA
+        UserProfile   = $env:USERPROFILE
+        DifferentUser = $false
+        Resolved      = $true
+    }
+
+    $sid = $Global:AffectedUserHive
+    if (-not $sid -or $sid -eq $current.User.Value) { return $result }
+
+    $result.DifferentUser = $true
+    $result.UserName = if ($Global:AffectedUserName) { $Global:AffectedUserName } else { $sid }
+
+    $local = $null; $userProfile = $null
+    try {
+        $vol = Get-Item "Registry::HKEY_USERS\$sid\Volatile Environment" -ErrorAction Stop
+        $local       = $vol.GetValue('LOCALAPPDATA')
+        $userProfile = $vol.GetValue('USERPROFILE')
+    } catch { }
+    if (-not $userProfile) {
+        try {
+            $userProfile = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -ErrorAction Stop).ProfileImagePath
+        } catch { }
+    }
+    if (-not $local -and $userProfile) { $local = Join-Path $userProfile 'AppData\Local' }
+
+    if ($local -and $userProfile) {
+        $result.LocalAppData = $local
+        $result.UserProfile  = $userProfile
+    }
+    else {
+        $result.Resolved = $false   # fall back to the current session's paths
+    }
+    return $result
+}
+
 function GetOutlookLogs {
     Write-Host "`n========== Outlook Log Collection ==========" -ForegroundColor Cyan
 
@@ -2770,17 +2817,23 @@ function GetOutlookLogs {
     $zipPath  = Join-Path $Global:FilePath "$baseName.zip"
     $staging  = Join-Path ([System.IO.Path]::GetTempPath()) $baseName
 
-    # Edit this list to add or remove log folders. No admin rights are needed for any of these.
+    $userPaths = Get-AffectedUserPaths
+    $isAdmin   = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($userPaths.DifferentUser) {
+        Write-Host ("  Script is running as '{0}'; collecting Outlook logs from the profile of '{1}'." -f [System.Security.Principal.WindowsIdentity]::GetCurrent().Name, $userPaths.UserName) -ForegroundColor Yellow
+    }
+
+    # Edit this list to add or remove log folders. Admin rights are only needed if the script runs as a different account.
     # Filter = file name filter; Since = only files modified after this date/time (omit for all files).
     $sources = @(
         @{ Name = 'Classic Outlook - Office diagnostics logs (modified today)'
            Folder = 'ClassicOutlook_DiagnosticsLogs'
-           Path = (Join-Path $env:LOCALAPPDATA 'Temp\Diagnostics\OUTLOOK')
+           Path = (Join-Path $userPaths.LocalAppData 'Temp\Diagnostics\OUTLOOK')
            Filter = '*.log'
            Since = (Get-Date).Date },
         @{ Name = 'New Outlook - Olk logs (modified today)'
            Folder = 'NewOutlook_Logs'
-           Path = (Join-Path $env:LOCALAPPDATA 'Microsoft\Olk\logs')
+           Path = (Join-Path $userPaths.LocalAppData 'Microsoft\Olk\logs')
            Filter = '*'
            Since = (Get-Date).Date }
     )
@@ -2788,7 +2841,7 @@ function GetOutlookLogs {
     function Get-ShortPath {
         param([string]$Path)
         # Show env-var style paths instead of full user profile paths
-        foreach ($map in @(@($env:LOCALAPPDATA, '%LOCALAPPDATA%'), @($env:TEMP, '%TEMP%'), @($env:USERPROFILE, '%USERPROFILE%'))) {
+        foreach ($map in @(@($userPaths.LocalAppData, '%LOCALAPPDATA%'), @($env:LOCALAPPDATA, '%LOCALAPPDATA%'), @($env:TEMP, '%TEMP%'), @($userPaths.UserProfile, '%USERPROFILE%'), @($env:USERPROFILE, '%USERPROFILE%'))) {
             if ($map[0]) { $Path = $Path -replace [regex]::Escape($map[0]), $map[1] }
         }
         return $Path
@@ -2867,7 +2920,7 @@ function GetOutlookLogs {
         $results += [pscustomobject]@{ Source = 'Application event log (Outlook / Office, last day)'; Location = 'Event Viewer > Windows Logs > Application'; Files = "$count event(s)"; SizeKB = $eventSizeKB; Status = $status }
 
         # Office Wef add-in allow-list cache: details and content of each file go into one txt file in the zip
-        $wefPath  = Join-Path $env:LOCALAPPDATA 'Microsoft\Office\16.0\Wef'
+        $wefPath  = Join-Path $userPaths.LocalAppData 'Microsoft\Office\16.0\Wef'
         $wefFiles = @()
         if (Test-Path -LiteralPath $wefPath) {
             $wefFiles = @(Get-ChildItem -LiteralPath $wefPath -Recurse -Filter 'https___outlookclient*' -ErrorAction SilentlyContinue)
@@ -2904,6 +2957,10 @@ function GetOutlookLogs {
         @(
             "Outlook log collection - sources checked"
             "Collected: $(Get-Date -Format 'dd/MM/yyyy HH:mm:ss')"
+            "Script running as: $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) (Administrator: $(if ($isAdmin) { 'Yes' } else { 'No' }))"
+            "Logs collected for user profile: $($userPaths.UserName)"
+            $(if ($userPaths.DifferentUser -and -not $userPaths.Resolved) { "NOTE: the affected user's profile path could not be read from the registry; the running account's profile was used instead." })
+            $(if ($userPaths.DifferentUser -and -not $isAdmin) { "NOTE: the script is not elevated and runs as a different account, so the affected user's profile may not be readable (a 'Not found' below can mean access denied)." })
             ""
         ) | Set-Content -Path $sourcesTxt -Encoding UTF8
         $results | ForEach-Object {
@@ -2957,6 +3014,9 @@ function GetOutlookLogs {
     else {
         Add-Content $FullLogFilePath ("<tr><td><strong>Outlook logs captured</strong></td><td>{0}</td></tr>" -f $no)
         Add-Content $FullLogFilePath '<tr><td><strong>Outlook logs notes</strong></td><td>No Outlook logs were found or collection failed.</td></tr>'
+    }
+    if ($userPaths.DifferentUser) {
+        Add-Content $FullLogFilePath ("<tr><td><strong>Outlook logs collected for</strong></td><td>{0} (not the account running the script)</td></tr>" -f [System.Net.WebUtility]::HtmlEncode($userPaths.UserName))
     }
     Add-Content $FullLogFilePath ("<tr><td><strong>Output location</strong></td><td>{0}</td></tr>" -f $Global:FilePath)
     Add-Content $FullLogFilePath '</table>'
