@@ -5,21 +5,33 @@
 # .DESCRIPTION
 #     This script collects diagnostics including Outlook client versions, signature agent installations, WebView2 runtime presence, endpoint connectivity, local signatures, and cloud geolocation.
 #     It prompts for a user's email to determine their domain, fetches relevant endpoints, tests connectivity, inspects Outlook installations, and produces an HTML report "AddInChecks_<HHmmss>.html" (plus any collected logs) in an "Exclaimer-ddMMyyyy-HHmmss" folder under the user’s Downloads folder (falls back to C:\Temp).
+#     When the script is run on the affected machine (the user is asked at the start), it also captures a Windows Firewall log (Administrator required) and zips the relevant Outlook logs as "OutlookLogs-ddMMyyyy-HHmmss.zip" in the same folder.
 #
 # .NOTES
-#     Date: 20th November 2026
+#     Date: 4th December 2026
 #
 # .PRODUCTS
 #     Exclaimer Signature Management - Microsoft 365
 #
 # .REQUIREMENTS
-#     - PowerShell 5.1+ or PowerShell Core
+#     - Windows PowerShell 5.x (PowerShell Core / 7 is not supported)
 #     - Internet connectivity
 #     - Script must be run on a Windows machine
 #     - Access to registry for Outlook configuration and installed apps
 #     - Network ability to test endpoints on port 443
 #
 # .VERSION
+#     1.2.0
+#         - Output is saved to a timestamped "Exclaimer-ddMMyyyy-HHmmss" folder under Downloads (falls back to C:\Temp)
+#         - Asks whether the script is running on the affected machine; Windows Firewall and Outlook logs are only collected if so
+#         - Collects Outlook logs into "OutlookLogs-ddMMyyyy-HHmmss.zip", containing:
+#               - Classic Outlook diagnostics logs (Temp\Diagnostics\OUTLOOK, modified today)
+#               - New Outlook logs (Microsoft\Olk\logs, modified today)
+#               - Outlook_ApplicationEvents.txt (Outlook / Office Application event log entries, last day)
+#               - Wef_AllowListCache.txt (details and content of the Wef https___outlookclient* files)
+#               - Sources_Checked.txt (what was checked, with file counts, sizes and status)
+#         - Windows Firewall and Outlook log results are shown in a single "Log Collection" section of the report
+#         - Offers to open the logs folder when the script finishes
 #     1.1.5
 #         - Collects Windows version details
 #         - Collects Outlook installation and version details
@@ -35,6 +47,8 @@
 #     2. Set execution policy, e.g. `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`
 #     3. Navigate to script folder, e.g. `cd c:\temp`
 #     4. Execute: `.\AddInChecks.ps1`
+#     5. To collect the Windows Firewall and Outlook logs, run it on the affected machine and answer Y when asked
+#        (Administrator is needed for the firewall log).
 # >
 #  
 
