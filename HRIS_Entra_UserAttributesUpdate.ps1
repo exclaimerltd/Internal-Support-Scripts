@@ -38,6 +38,8 @@
 .PARAMETER LogPath
     Summary results CSV (one row per user). A second file with the same name plus
     '-Changes' lists every attribute per user with its old and new value.
+    If omitted, both files are saved in a new "Exclaimer-ddMMyyyy-HHmmss" folder under the
+    user's Downloads folder (falls back to C:\Temp), the same as AddInChecks.ps1.
 
 .PARAMETER WhatIf
     Dry run: look up users and report what would change, without changing anything.
@@ -66,7 +68,7 @@ param(
     [switch]$NoGui,
     [switch]$WhatIf,
 
-    [string]$LogPath = ".\UserUpdate-Results-$(Get-Date -Format 'yyyyMMdd-HHmmss').csv"
+    [string]$LogPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -906,6 +908,38 @@ if ($WhatIf) { $state.DryRun = $true }
 $problem = Test-MappingState $state $headers
 if ($problem) { throw $problem }
 
+# Results location (same logic as AddInChecks.ps1):
+# <user profile>\Downloads\Exclaimer-ddMMyyyy-HHmmss, falling back to C:\Temp\Exclaimer-ddMMyyyy-HHmmss.
+# Skipped when -LogPath is given.
+if (-not $LogPath) {
+    $downloadsPath = [System.IO.Path]::Combine([Environment]::GetFolderPath('UserProfile'), 'Downloads')
+    $outputFolderName = "Exclaimer-$(Get-Date -Format 'ddMMyyyy-HHmmss')"
+    $outputFolder = Join-Path $downloadsPath $outputFolderName
+
+    $outputReady = $false
+    if (Test-Path -Path $downloadsPath) {
+        try {
+            if (-not (Test-Path -Path $outputFolder)) {
+                New-Item -Path $outputFolder -ItemType Directory -Force -ErrorAction Stop | Out-Null
+            }
+            $writeTest = Join-Path $outputFolder ".write_test_$([guid]::NewGuid().ToString('N'))"
+            New-Item -Path $writeTest -ItemType File -Force -ErrorAction Stop | Out-Null
+            Remove-Item -Path $writeTest -Force -ErrorAction SilentlyContinue
+            $outputReady = $true
+        }
+        catch {
+            Write-Host "Unable to write to '$outputFolder'. Falling back to C:\Temp\$outputFolderName." -ForegroundColor Yellow
+        }
+    }
+    if (-not $outputReady) {
+        $outputFolder = Join-Path 'C:\Temp' $outputFolderName
+        if (-not (Test-Path -Path $outputFolder)) {
+            New-Item -Path $outputFolder -ItemType Directory -Force | Out-Null
+        }
+    }
+    $LogPath = Join-Path $outputFolder "UserUpdate-Results-$(Get-Date -Format 'yyyyMMdd-HHmmss').csv"
+}
+
 $dir = $state.Directory
 $dryRun = [bool]$state.DryRun
 $fieldById = @{}
@@ -915,6 +949,7 @@ Get-Fields $dir | ForEach-Object { $fieldById[$_.Id] = $_ }
 Write-Host "`nDirectory : $($script:dirLabels[$dir])"
 Write-Host "Match on  : CSV column '$($state.KeyColumn)' = $($state.KeyId)"
 Write-Host "Mode      : $(if ($dryRun) { 'DRY RUN (no changes)' } else { 'LIVE - changes will be written' })"
+Write-Host "Logs      : $(Split-Path -Parent $LogPath)"
 $state.Map.GetEnumerator() | Sort-Object Name | ForEach-Object {
     $note = if ($_.Name -eq $state.KeyColumn -and $_.Value -eq $state.KeyId) { '  (used to find the user - not changed)' } else { '' }
     Write-Host ("  {0,-28} -> {1}{2}" -f $_.Name, $fieldById[$_.Value].Label, $note)
@@ -1015,5 +1050,5 @@ $ChangeLogPath = ($LogPath -replace '\.csv$', '') + '-Changes.csv'
 if ($changeLog.Count -gt 0) { $changeLog | Export-Csv -Path $ChangeLogPath -NoTypeInformation -Encoding UTF8 }
 Write-Host ''
 $results | Group-Object Status | ForEach-Object { Write-Host ('{0,-8} {1}' -f $_.Name, $_.Count) }
-Write-Host "Log written to: $LogPath"
-if ($changeLog.Count -gt 0) { Write-Host "Change detail (old and new values) written to: $ChangeLogPath" }
+Write-Host "Log written to: $LogPath" -ForegroundColor Yellow
+if ($changeLog.Count -gt 0) { Write-Host "Change detail written to: $ChangeLogPath" -ForegroundColor Cyan }
